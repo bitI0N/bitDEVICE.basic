@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/EntitlementGate.php';
+require_once __DIR__ . '/PackageDeclaration.php';
 
 class ProLoader
 {
@@ -33,7 +34,7 @@ class ProLoader
             return;
         }
 
-        self::loadFile($dataPath . '/pro/manifest.php');
+        self::loadPackage($dataPath . '/pro');
     }
 
     /**
@@ -81,14 +82,58 @@ class ProLoader
         self::$booted = false;
     }
 
-    private static function loadFile(string $file): void
+    /**
+     * Include the files the package declares and register every capability
+     * it declares, all or nothing.
+     *
+     * The declaration is data, never executed, so each boot() registers the
+     * whole set again: after reset() within one request, files this process
+     * already included are skipped by require_once and their capabilities are
+     * registered all the same.
+     *
+     * A package without a readable declaration, with a file that does not
+     * compile or with a provider that cannot be constructed loads nothing and
+     * raises nothing; a broken package must not take down the module, and
+     * only a complete tier may appear.
+     */
+    private static function loadPackage(string $proDir): void
     {
-        $code = file_get_contents($file);
-        if ($code === false) {
+        $declaration = PackageDeclaration::read($proDir);
+        if ($declaration === null) {
             return;
         }
-        $code = preg_replace('/^<\?php\s*/i', '', $code);
-        $code = str_replace('__DIR__', "'" . dirname($file) . "'", $code);
-        eval($code);
+
+        try {
+            $providers = self::providers($proDir, $declaration);
+        } catch (Error) {
+            // ParseError, a missing class or function, a provider constructor
+            // that fails: the package is broken and stays unloaded.
+            return;
+        }
+
+        foreach ($providers ?? [] as $key => $provider) {
+            self::register($key, $provider);
+        }
+    }
+
+    /**
+     * @return array<string, object>|null null when a declared provider class
+     *                                    does not exist once the files are in
+     */
+    private static function providers(string $proDir, PackageDeclaration $declaration): ?array
+    {
+        foreach ($declaration->files as $file) {
+            require_once $proDir . '/' . $file;
+        }
+
+        $providers = [];
+        foreach ($declaration->capabilities as $key => $class) {
+            if (!class_exists($class, false)) {
+                return null;
+            }
+            $providers[$key] = new $class();
+        }
+
+        return $providers;
     }
 }
