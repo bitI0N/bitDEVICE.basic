@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-require_once __DIR__ . '/../bitCONTROLbasic/libs/ProLoader.php';
+require_once __DIR__ . '/../bitLICENSEclient/libs/ProLoader.php';
 require_once __DIR__ . '/libs/LicenseManager.php';
 
 class bitCONTROLLicense extends IPSModuleStrict
@@ -106,7 +106,7 @@ class bitCONTROLLicense extends IPSModuleStrict
 
     private function activatePro(array $status): void
     {
-        ProLoader::boot($this->getDataPath());
+        ProLoader::boot($this->getDataPath(), 'bitrule');
 
         // Bind loaded capabilities to the signed token: the package on disk must
         // not grant a higher tier than the license permits. Blocks unlocking Pro

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-require_once __DIR__ . '/libs/ProLoader.php';
+require_once __DIR__ . '/../bitLICENSEclient/libs/ProLoader.php';
 require_once __DIR__ . '/libs/AliasValidator.php';
 require_once __DIR__ . '/libs/TimingEvaluator.php';
 require_once __DIR__ . '/libs/TimingSchedule.php';
@@ -992,7 +992,7 @@ class bitCONTROL extends IPSModuleStrict
 
     private function ensureProLoader(): void
     {
-        ProLoader::boot(__DIR__ . '/../bitLICENSEsplitter/data');
+        ProLoader::boot(__DIR__ . '/../bitLICENSEsplitter/data', 'bitrule');
     }
 
     private function stateAttributeForMode(int $mode): string
