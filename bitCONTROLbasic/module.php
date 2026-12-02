@@ -7,11 +7,30 @@ require_once __DIR__ . '/libs/AliasValidator.php';
 require_once __DIR__ . '/libs/TimingEvaluator.php';
 require_once __DIR__ . '/libs/TimingSchedule.php';
 require_once __DIR__ . '/libs/RuleEvaluator.php';
+require_once __DIR__ . '/libs/ScriptCapacity.php';
 require_once __DIR__ . '/libs/TriggerManager.php';
 require_once __DIR__ . '/libs/FormBuilder.php';
 
 class bitCONTROL extends IPSModuleStrict
 {
+    private const MODE_EXPERT = 2;
+
+    /** Script threads an expert run needs beside the one the module call already holds. */
+    private const EXPERT_THREADS = 1;
+
+    /** Exception code of the expert provider for a start Symcon refused; the Pro package ships separately. */
+    private const EXPERT_CAPACITY_REFUSED = 1001;
+
+    /** Retry delay of a deferred expert run; the spread keeps instances from checking in the same moment. */
+    private const EXPERT_RETRY_MS = 1000;
+    private const EXPERT_RETRY_SPREAD_MS = 500;
+
+    /** Age up to which a deferred run is still meant (owner decision 2026-12-02); a new trigger starts its own time. */
+    private const EXPERT_PENDING_VALID_SECONDS = 600;
+
+    /** Refusals in a row, each with a free thread seen before, after which the cause is not a full pool. */
+    private const EXPERT_MAX_REFUSALS = 5;
+
     public function Create(): void
     {
         parent::Create();
@@ -45,6 +64,11 @@ class bitCONTROL extends IPSModuleStrict
         $this->RegisterAttributeString('FormulaState', '{}');
         $this->RegisterAttributeString('CombinedState', '{}');
         $this->RegisterAttributeString('ExpertLastRun', '0');
+        $this->RegisterAttributeInteger('ExpertPendingSince', 0);
+        $this->RegisterAttributeInteger('ExpertRefusals', 0);
+
+        // Timers
+        $this->RegisterTimer('ExpertRetry', 0, 'BIT_RetryExpert($_IPS[\'TARGET\']);');
 
         // Variables
         $this->RegisterVariableBoolean('Active', $this->Translate('Active'), '~Switch', 0);
@@ -67,6 +91,12 @@ class bitCONTROL extends IPSModuleStrict
 
         foreach ($this->GetReferenceList() as $referenceID) {
             $this->UnregisterReference($referenceID);
+        }
+
+        // Armed again below, once the configuration has proven valid.
+        $this->SetTimerInterval('ExpertRetry', 0);
+        if (!$this->expertEnabled()) {
+            $this->settleExpert();
         }
 
         if (!$this->ReadPropertyBoolean('Active')) {
@@ -212,6 +242,7 @@ class bitCONTROL extends IPSModuleStrict
         $this->SetSummary($modeNames[$mode] ?? 'Unknown');
         $this->SetValue('Active', true);
         $this->SetStatus(102);
+        $this->resumeExpert();
     }
 
     public function RequestAction(string $Ident, mixed $Value): void
@@ -240,6 +271,40 @@ class bitCONTROL extends IPSModuleStrict
     }
 
     /**
+     * Entry point of the timer ExpertRetry. It runs only a run that is still
+     * pending, never a script nobody asked for: the timer can fire once more
+     * after the run was made up for. It does not wait for the lock, the next
+     * tick tries again.
+     */
+    public function RetryExpert(): bool
+    {
+        $semaphore = $this->evaluationLock();
+        if (!IPS_SemaphoreEnter($semaphore, 1)) {
+            return false;
+        }
+
+        try {
+            if (!$this->expertEnabled()) {
+                $this->settleExpert();
+                return false;
+            }
+            $since = $this->ReadAttributeInteger('ExpertPendingSince');
+            if ($since === 0) {
+                $this->SetTimerInterval('ExpertRetry', 0);
+                // A trigger may have deferred a run since the read above.
+                $this->resumeExpert();
+                return false;
+            }
+            if ($this->dropOutdatedExpertRun($since)) {
+                return false;
+            }
+            return $this->runEvaluationLocked(false, $since);
+        } finally {
+            IPS_SemaphoreLeave($semaphore);
+        }
+    }
+
+    /**
      * A timer event and a trigger can fire in the same second. The elapsed
      * latches in TimingEvaluator are read-modify-write on the same state
      * attribute, so evaluation is serialized per instance.
@@ -250,21 +315,38 @@ class bitCONTROL extends IPSModuleStrict
             return false;
         }
 
-        $semaphore = 'bitCONTROL_' . $this->InstanceID;
+        $semaphore = $this->evaluationLock();
         if (!IPS_SemaphoreEnter($semaphore, 5000)) {
             $this->SendDebug($timingOnly ? 'EvaluateTiming' : 'Evaluate', 'skipped: another evaluation is running', 0);
+            if (!$timingOnly) {
+                // The running script may have read its values before this trigger.
+                $this->deferExpert(time());
+            }
             return false;
         }
 
         try {
-            return $this->runEvaluationLocked($timingOnly);
+            // The instance may have been deactivated during the wait.
+            return $this->ReadPropertyBoolean('Active') && $this->runEvaluationLocked($timingOnly);
         } finally {
             IPS_SemaphoreLeave($semaphore);
         }
     }
 
-    private function runEvaluationLocked(bool $timingOnly): bool
+    private function evaluationLock(): string
     {
+        return 'bitCONTROL_' . $this->InstanceID;
+    }
+
+    /** @param int $dueSince when the deferred run this evaluation makes up for was asked for, 0 for a trigger of now */
+    private function runEvaluationLocked(bool $timingOnly, int $dueSince = 0): bool
+    {
+        // Settled before the triggers are read: a trigger that arrives from
+        // here on sets it again and is not lost to this run's end.
+        if (!$timingOnly && $this->expertEnabled()) {
+            $this->settleExpert();
+        }
+
         $triggers = $this->getAllTriggers();
         $triggerManager = new TriggerManager($this->InstanceID);
         $aliasMap = $triggerManager->buildAliasMap($triggers);
@@ -274,7 +356,7 @@ class bitCONTROL extends IPSModuleStrict
         $result = match ($mode) {
             0 => $this->evaluateRules($timingOnly),
             1 => ProLoader::has('formula') ? $this->evaluateFormulas($aliasMap, $timingOnly) : $this->featureUnavailable('Formula', 'Plus'),
-            2 => $timingOnly ? null : (ProLoader::has('expert') ? $this->evaluateExpert($aliasMap) : $this->featureUnavailable('Expert', 'Pro')),
+            2 => $timingOnly ? null : (ProLoader::has('expert') ? $this->evaluateExpert($aliasMap, $dueSince > 0 ? $dueSince : time()) : $this->featureUnavailable('Expert', 'Pro')),
             3 => ProLoader::has('combined') ? $this->evaluateCombined($aliasMap, $timingOnly) : $this->featureUnavailable('Combined', 'Pro'),
             default => null,
         };
@@ -635,54 +717,162 @@ class bitCONTROL extends IPSModuleStrict
         return !empty($results) ? implode(', ', $results) : null;
     }
 
-    private function evaluateExpert(array $aliasMap): ?string
+    /** @param int $dueSince when this run was asked for; a deferral keeps it */
+    private function evaluateExpert(array $aliasMap, int $dueSince): ?string
     {
+        $lastRun = $this->ReadAttributeString('ExpertLastRun');
         $interval = $this->ReadPropertyInteger('ExpertInterval') * $this->ReadPropertyInteger('ExpertIntervalUnit');
-        if ($interval > 0) {
-            $lastRun = (int)$this->ReadAttributeString('ExpertLastRun');
-            if ($lastRun > 0 && (time() - $lastRun) < $interval) {
-                return null;
-            }
-            $this->WriteAttributeString('ExpertLastRun', (string)time());
+        if ($interval > 0 && (int)$lastRun > 0 && (time() - (int)$lastRun) < $interval) {
+            // Skipped for good, a deferred request too: made up for after the
+            // interval, it would command without a trigger, hours later.
+            return null;
         }
 
         $script = $this->ReadPropertyString('ExpertScript');
-        $expertOutputs = json_decode($this->ReadPropertyString('ExpertOutputs'), true) ?: [];
-
         if ($script === '') {
             return null;
         }
 
-        $outputAliases = [];
+        if (ScriptCapacity::freeThreads() < self::EXPERT_THREADS) {
+            return $this->deferExpert($dueSince);
+        }
+
+        if ($interval > 0) {
+            $this->WriteAttributeString('ExpertLastRun', (string)time());
+        }
+
+        $aliasToVariable = $this->expertOutputVariables();
+        try {
+            $results = ProLoader::get('expert')->execute($script, $aliasMap, array_keys($aliasToVariable));
+        } catch (\Throwable $e) {
+            if ($e->getCode() === self::EXPERT_CAPACITY_REFUSED) {
+                // Nothing ran, so the interval is not consumed.
+                $this->WriteAttributeString('ExpertLastRun', $lastRun);
+                if ($this->countExpertRefusal() < self::EXPERT_MAX_REFUSALS) {
+                    return $this->deferExpert($dueSince, $e->getMessage());
+                }
+            }
+            return $this->failExpert($e);
+        }
+
+        try {
+            return $this->writeExpertOutputs($results, $aliasToVariable);
+        } catch (\Throwable $e) {
+            return $this->failExpert($e);
+        }
+    }
+
+    /** @return array<string, int> output alias => variable */
+    private function expertOutputVariables(): array
+    {
         $aliasToVariable = [];
-        foreach ($expertOutputs as $output) {
+        foreach (json_decode($this->ReadPropertyString('ExpertOutputs'), true) ?: [] as $output) {
             $alias = $output['alias'] ?? '';
             $variableID = $output['variableID'] ?? 0;
             if ($alias !== '' && $variableID > 0) {
-                $outputAliases[] = $alias;
                 $aliasToVariable[$alias] = $variableID;
             }
         }
 
-        try {
-            $results = ProLoader::get('expert')->execute($script, $aliasMap, $outputAliases);
+        return $aliasToVariable;
+    }
 
-            foreach ($results as $alias => $value) {
-                if ($value !== null && isset($aliasToVariable[$alias])) {
-                    $this->writeOutput($aliasToVariable[$alias], $value);
-                }
-            }
+    private function writeExpertOutputs(array $results, array $aliasToVariable): string
+    {
+        $this->WriteAttributeInteger('ExpertRefusals', 0);
 
-            return !empty($results) ? implode(', ', array_map(
-                static fn (string $k, mixed $v) => $k . '=' . (is_scalar($v) ? (string)$v : json_encode($v)),
-                array_keys($results),
-                array_values($results)
-            )) : 'executed';
-        } catch (\Throwable $e) {
-            $this->SendDebug('ExpertEvaluation', $e->getMessage(), 0);
-            $this->SetStatus(203);
-            return 'Error: ' . $e->getMessage();
+        // A Pro package older than this module has no such method.
+        $provider = ProLoader::get('expert');
+        $printed = method_exists($provider, 'lastPrinted') ? $provider->lastPrinted() : '';
+        if ($printed !== '') {
+            $this->SendDebug('ExpertOutput', $printed, 0);
         }
+
+        if (!$this->expertEnabled()) {
+            return 'Discarded: the instance was deactivated or left the expert mode during the run';
+        }
+
+        foreach ($results as $alias => $value) {
+            if ($value !== null && isset($aliasToVariable[$alias])) {
+                $this->writeOutput($aliasToVariable[$alias], $value);
+            }
+        }
+
+        return !empty($results) ? implode(', ', array_map(
+            static fn (string $k, mixed $v) => $k . '=' . (is_scalar($v) ? (string)$v : json_encode($v)),
+            array_keys($results),
+            array_values($results)
+        )) : 'executed';
+    }
+
+    private function failExpert(\Throwable $error): string
+    {
+        $this->WriteAttributeInteger('ExpertRefusals', 0);
+        $this->SendDebug('ExpertEvaluation', $error->getMessage(), 0);
+        $this->SetStatus(203);
+
+        return 'Error: ' . $error->getMessage();
+    }
+
+    private function countExpertRefusal(): int
+    {
+        $refusals = $this->ReadAttributeInteger('ExpertRefusals') + 1;
+        $this->WriteAttributeInteger('ExpertRefusals', $refusals);
+
+        return $refusals;
+    }
+
+    private function expertEnabled(): bool
+    {
+        return $this->ReadPropertyBoolean('Active') && $this->ReadPropertyInteger('Mode') === self::MODE_EXPERT;
+    }
+
+    /**
+     * Remembers that a run is due since the given time. Only the fact is kept,
+     * never the values: the retry reads the triggers as they are then, so any
+     * number of deferred runs is one run.
+     */
+    private function deferExpert(int $since, string $reason = 'no free script thread'): string
+    {
+        if ($this->expertEnabled()) {
+            $this->WriteAttributeInteger('ExpertPendingSince', $since);
+            $this->armExpertRetry();
+            $this->SendDebug('ExpertEvaluation', 'deferred: ' . $reason, 0);
+        }
+
+        return 'Deferred: ' . $reason;
+    }
+
+    /** Takes a pending run up again after a restart or a new configuration. */
+    private function resumeExpert(): void
+    {
+        $since = $this->ReadAttributeInteger('ExpertPendingSince');
+        if ($since > 0 && !$this->dropOutdatedExpertRun($since)) {
+            $this->armExpertRetry();
+        }
+    }
+
+    /** A command whose reason has passed is not made up for, neither after a restart nor after a long overload. */
+    private function dropOutdatedExpertRun(int $since): bool
+    {
+        if (time() - $since <= self::EXPERT_PENDING_VALID_SECONDS) {
+            return false;
+        }
+        $this->SendDebug('ExpertEvaluation', 'deferred run dropped: due since ' . date('Y-m-d H:i:s', $since), 0);
+        $this->settleExpert();
+
+        return true;
+    }
+
+    private function armExpertRetry(): void
+    {
+        $this->SetTimerInterval('ExpertRetry', self::EXPERT_RETRY_MS + random_int(0, self::EXPERT_RETRY_SPREAD_MS));
+    }
+
+    private function settleExpert(): void
+    {
+        $this->WriteAttributeInteger('ExpertPendingSince', 0);
+        $this->SetTimerInterval('ExpertRetry', 0);
     }
 
     private function evaluateCombined(array $aliasMap, bool $timingOnly = false): ?string
