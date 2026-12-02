@@ -133,6 +133,8 @@ if ($outside > 30) {
 // $server, $cooling, $target written to output variables via RequestAction()
 ```
 
+The script runs as a Symcon script in a thread of its own, with the rights of every Symcon script. The check on save (syntax and a list of allowed functions) guards against mistakes; it is not a sandbox. Keep scripts short: a run holds two of Symcon's script threads while it lasts. When no thread is free, the run is deferred and started again within seconds of threads becoming free. `exit`, `return` and errors end the run with status 203 and write nothing; `echo` output appears in the instance's debug output.
+
 ### Timing Parameters
 
 All modes support per-rule/formula timing with selectable units (seconds / minutes / hours):
@@ -205,7 +207,7 @@ bitDEVICE/
 │       ├── TriggerManager.php   — IPS event management
 │       ├── AliasValidator.php   — Alias format & uniqueness validation
 │       ├── FormulaEvaluator.php — Math expression parser & evaluator
-│       ├── ExpertEvaluator.php  — PHP script sandbox execution
+│       ├── ExpertEvaluator.php  — PHP script execution in a Symcon script thread
 │       └── RuleEvaluator.php    — Rule evaluation with state management
 └── .wiki/                — Developer documentation
 ```
