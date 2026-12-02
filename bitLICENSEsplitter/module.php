@@ -2,12 +2,30 @@
 
 declare(strict_types=1);
 
-require_once __DIR__ . '/../bitLICENSEclient/libs/ProLoader.php';
-require_once __DIR__ . '/libs/LicenseManager.php';
+require_once __DIR__ . '/../bitLICENSEclient/libs/LicenseGuids.php';
+require_once __DIR__ . '/libs/ShimHandover.php';
 
+/**
+ * The former license splitter "bitCONTROL License", reduced to a migration
+ * shim (spec § 7). It licenses nothing: the bitLICENSE IO module does. Its
+ * instances exist on installations of earlier releases; at the first start
+ * after the update each of them makes sure one bitLICENSE instance exists
+ * (named like the splitter, with its `Active` setting and a v2 service URL
+ * carried over) and applies it, whereupon the IO moves the splitter's
+ * children to itself and deletes the splitter. The properties and the
+ * status variable keep their registration so existing configurations stay
+ * readable; the v1 files under data/ stay inert until the contract step.
+ *
+ * Revalidate() keeps its name for scripts that still call it on a splitter
+ * id; after the migration the instance is gone and the call fails, as the
+ * release notes say.
+ */
 class bitCONTROLLicense extends IPSModuleStrict
 {
-    private const REVALIDATION_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
+    public const STATUS_HANDED_OVER = 102;
+    public const STATUS_INACTIVE = 104;
+
+    private const TIMER_HANDOVER = 'Handover';
 
     public function Create(): void
     {
@@ -26,304 +44,87 @@ class bitCONTROLLicense extends IPSModuleStrict
     {
         parent::ApplyChanges();
 
-        if (!$this->ReadPropertyBoolean('Active')) {
-            $this->SetValue('Active', false);
-            $this->deactivatePro();
-            $this->SetStatus(104);
-            return;
+        $this->SetTimerInterval('LicenseRevalidation', 0);
+        $this->RegisterMessage(0, IPS_KERNELSTARTED);
+        $this->SetSummary($this->Translate('Replaced by bitLICENSE'));
+        $this->SetStatus($this->ReadPropertyBoolean('Active') ? self::STATUS_HANDED_OVER : self::STATUS_INACTIVE);
+
+        // Symcon applies every instance at start in KR_INIT, before the data
+        // flow is up; the kernel-started message hands over then.
+        if (IPS_GetKernelRunlevel() === KR_READY) {
+            $this->Migrate();
+        }
+    }
+
+    public function MessageSink(int $TimeStamp, int $SenderID, int $Message, array $Data): void
+    {
+        if ($Message === IPS_KERNELSTARTED && IPS_InstanceExists($this->InstanceID)) {
+            // Not inside the sink: creating and applying an instance is work for a thread of this instance.
+            $this->RegisterOnceTimer(self::TIMER_HANDOVER, 'BIT_Migrate($_IPS[\'TARGET\']);');
+        }
+    }
+
+    /**
+     * Step 2 of § 7.2: find or create the bitLICENSE instance and apply it,
+     * which makes it migrate this splitter's children and delete this
+     * instance. True when a bitLICENSE instance exists and was applied.
+     */
+    public function Migrate(): bool
+    {
+        $plan = ShimHandover::plan(
+            array_values(array_map('intval', IPS_GetInstanceListByModuleID(LicenseGuids::MODULE_IO))),
+            IPS_GetName($this->InstanceID),
+            $this->ReadPropertyBoolean('Active'),
+            $this->ReadPropertyString('ServerUrl'),
+        );
+
+        if ($plan['create']) {
+            $io = IPS_CreateInstance(LicenseGuids::MODULE_IO);
+            IPS_SetName($io, $plan['name']);
+            IPS_SetProperty($io, 'Active', $plan['active']);
+            if ($plan['serverUrl'] !== null) {
+                IPS_SetProperty($io, 'ServerUrl', $plan['serverUrl']);
+            }
+            $this->LogMessage('Created the bitLICENSE instance #' . $io . ' to take over this license splitter', KL_MESSAGE);
+        } else {
+            $io = $plan['io'];
         }
 
-        $this->SetValue('Active', true);
-        $this->bootLicense();
+        return IPS_ApplyChanges($io);
+    }
+
+    /** Kept for scripts that call BIT_Revalidate on a splitter id; the shim licenses nothing. */
+    public function Revalidate(): void
+    {
+        $this->SendDebug('License', 'This instance is replaced by bitLICENSE; nothing to revalidate here', 0);
     }
 
     public function ForwardData(string $JSONString): string
     {
-        $data = json_decode($JSONString, true);
-        $action = $data['Action'] ?? '';
-
-        return match ($action) {
-            'GetTier' => json_encode(['tier' => ProLoader::tier()]),
-            'GetStatus' => json_encode(($this->createLicenseManager())->getStatus()),
-            default => json_encode(['error' => 'Unknown action']),
-        };
+        return (string) json_encode(['error' => 'Replaced by bitLICENSE']);
     }
 
     public function RequestAction(string $Ident, mixed $Value): void
     {
-        switch ($Ident) {
-            case 'Active':
-                $this->SetValue('Active', $Value);
-                IPS_SetProperty($this->InstanceID, 'Active', $Value);
-                IPS_ApplyChanges($this->InstanceID);
-                break;
-            case 'LicenseActivate':
-                $this->handleActivation((string)$Value);
-                break;
-            case 'LicenseDeactivate':
-                $this->handleDeactivation();
-                break;
-            case 'LicenseRefresh':
-                $this->handleRevalidation();
-                break;
+        if ($Ident === 'Active') {
+            $this->SetValue('Active', (bool) $Value);
+            IPS_SetProperty($this->InstanceID, 'Active', (bool) $Value);
+            IPS_ApplyChanges($this->InstanceID);
         }
-    }
-
-    public function Revalidate(): void
-    {
-        $this->handleRevalidation();
     }
 
     public function GetConfigurationForm(): string
     {
-        $elements = [
-            ['type' => 'CheckBox', 'name' => 'Active', 'caption' => $this->t('Active')],
-        ];
-
-        $lm = $this->createLicenseManager();
-        $status = $lm->getStatus();
-        $elements = array_merge($elements, $this->buildStatusElements($status));
-        $actions = $this->buildActions($status);
-
-        return json_encode([
-            'elements' => $elements,
-            'actions' => $actions,
-            'status' => json_decode(file_get_contents(__DIR__ . '/form.json'), true)['status'],
+        return (string) json_encode([
+            'elements' => [
+                ['type' => 'CheckBox', 'name' => 'Active', 'caption' => $this->Translate('Active')],
+                ['type' => 'Label', 'caption' => $this->Translate('This instance is replaced by the bitLICENSE module. Its children move to that module automatically, then this instance is deleted.'), 'bold' => true],
+                ['type' => 'Label', 'caption' => $this->Translate('Licenses are activated on the bitLICENSE instance.'), 'italic' => true],
+            ],
+            'actions' => [
+                ['type' => 'Button', 'caption' => $this->Translate('Migrate now'), 'onClick' => 'BIT_Migrate($id);'],
+            ],
+            'status' => json_decode((string) file_get_contents(__DIR__ . '/form.json'), true)['status'],
         ]);
-    }
-
-
-    private function bootLicense(): void
-    {
-        $lm = $this->createLicenseManager();
-        $status = $lm->validate();
-
-        match ($status['state']) {
-            'active', 'grace' => $this->activatePro($status),
-            default => $this->deactivatePro(),
-        };
-    }
-
-    private function activatePro(array $status): void
-    {
-        ProLoader::boot($this->getDataPath(), 'bitrule');
-
-        // Bind loaded capabilities to the signed token: the package on disk must
-        // not grant a higher tier than the license permits. Blocks unlocking Pro
-        // by dropping fabricated capability files into data/pro/ under a Plus token.
-        $loadedTier = ProLoader::tier();
-        $licensedTier = $status['tier'] ?? 'community';
-        if ($this->tierRank($loadedTier) > $this->tierRank($licensedTier)) {
-            $this->SendDebug('License', sprintf('Tier mismatch: package=%s exceeds license=%s — refusing', $loadedTier, $licensedTier), 0);
-            // Withdraw the package itself, not just the in-process registry:
-            // resetting statics alone left data/pro/ in place for the next
-            // boot() to load again.
-            $this->createLicenseManager()->removeProPackage();
-            $this->deactivatePro();
-            return;
-        }
-
-        $tier = ProLoader::tier();
-        $lm = $this->createLicenseManager();
-        $fullStatus = $lm->getStatus();
-        $summary = ucfirst($tier);
-        if (!empty($fullStatus['licensee'])) {
-            $summary .= ' (' . $fullStatus['licensee'] . ')';
-        }
-        $this->SetSummary($summary);
-        $this->SetStatus(102);
-        $this->SetTimerInterval('LicenseRevalidation', self::REVALIDATION_INTERVAL_MS);
-
-        if ($status['state'] === 'grace') {
-            $this->SendDebug('License', sprintf('Grace period: %d days remaining', $status['daysLeft'] ?? 0), 0);
-        }
-    }
-
-    private function deactivatePro(): void
-    {
-        ProLoader::reset();
-
-        $this->SetSummary('Community');
-        $this->SetStatus(102);
-        $this->SetTimerInterval('LicenseRevalidation', 0);
-    }
-
-    private function tierRank(string $tier): int
-    {
-        return match ($tier) {
-            'pro' => 2,
-            'plus' => 1,
-            default => 0,
-        };
-    }
-
-    private function handleActivation(string $key): void
-    {
-        $lm = $this->createLicenseManager();
-        $result = $lm->activate($key, $this->getLicensee());
-
-        if ($result['success']) {
-            ProLoader::reset();
-            $this->bootLicense();
-            $this->SendDebug('License', 'Activated: ' . ($result['tier'] ?? ''), 0);
-        } else {
-            $this->SendDebug('License', 'Activation failed: ' . ($result['error'] ?? ''), 0);
-            $this->SetStatus(201);
-        }
-
-        $this->ReloadForm();
-    }
-
-    private function handleDeactivation(): void
-    {
-        $lm = $this->createLicenseManager();
-        $lm->deactivate($this->getLicensee());
-        $lm->removeProPackage();
-
-        ProLoader::reset();
-        $this->deactivatePro();
-        $this->SendDebug('License', 'Deactivated', 0);
-
-        $this->ReloadForm();
-    }
-
-    private function handleRevalidation(): void
-    {
-        $lm = $this->createLicenseManager();
-        $result = $lm->revalidate($this->getLicensee());
-
-        if (isset($result['success']) && $result['success']) {
-            if (!empty($result['update_available'])) {
-                ProLoader::reset();
-                $this->bootLicense();
-                $this->SendDebug('License', 'Updated to new version', 0);
-            }
-        } elseif (!empty($result['revoked'])) {
-            ProLoader::reset();
-            $this->deactivatePro();
-            $this->SendDebug('License', 'License revoked by server — downgraded to Community', 0);
-        } else {
-            $this->SendDebug('License', 'Revalidation failed: ' . ($result['error'] ?? ''), 0);
-        }
-
-        $this->ReloadForm();
-    }
-
-    private function getDataPath(): string
-    {
-        return __DIR__ . '/data';
-    }
-
-    private function getLicensee(): string
-    {
-        return IPS_GetLicensee();
-    }
-
-    private function createLicenseManager(): LicenseManager
-    {
-        $serverUrl = $this->ReadPropertyString('ServerUrl');
-        if ($serverUrl === '') {
-            $serverUrl = $this->getEnv('BITHOME_LICENSE_VALIDATION');
-        }
-        return new LicenseManager(
-            $this->getDataPath(),
-            null,
-            $serverUrl !== '' ? $serverUrl : null,
-            $this->getLicensee()
-        );
-    }
-
-    private function getEnv(string $key): string
-    {
-        $value = getenv($key);
-        if ($value !== false && $value !== '') {
-            return $value;
-        }
-        $envFile = __DIR__ . '/../.env.local';
-        if (!file_exists($envFile)) {
-            return '';
-        }
-        $lines = file($envFile, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-        foreach ($lines as $line) {
-            if (str_starts_with($line, '#')) {
-                continue;
-            }
-            if (str_starts_with($line, $key . '=')) {
-                return substr($line, strlen($key) + 1);
-            }
-        }
-        return '';
-    }
-
-    private function t(string $s): string
-    {
-        return $this->Translate($s);
-    }
-
-    private function buildStatusElements(array $status): array
-    {
-        $elements = [];
-
-        switch ($status['state']) {
-            case 'active':
-                $elements[] = ['type' => 'RowLayout', 'items' => [
-                    ['type' => 'Label', 'caption' => $this->Translate('Active License:'), 'bold' => true, 'width' => '130px'],
-                    ['type' => 'Label', 'caption' => ucfirst($status['tier'] ?? 'community')],
-                ]];
-                if (!empty($status['features'])) {
-                    $elements[] = ['type' => 'RowLayout', 'items' => [
-                        ['type' => 'Label', 'caption' => $this->Translate('Features:'), 'bold' => true, 'width' => '130px'],
-                        ['type' => 'Label', 'caption' => implode(', ', $status['features'])],
-                    ]];
-                }
-                $elements[] = ['type' => 'RowLayout', 'items' => [
-                    ['type' => 'Label', 'caption' => $this->Translate('Licensed to:'), 'bold' => true, 'width' => '130px'],
-                    ['type' => 'Label', 'caption' => $status['licensee'] ?? ''],
-                ]];
-                if (!empty($status['updatesUntil'])) {
-                    $elements[] = ['type' => 'RowLayout', 'items' => [
-                        ['type' => 'Label', 'caption' => $this->Translate('Updates until:'), 'bold' => true, 'width' => '130px'],
-                        ['type' => 'Label', 'caption' => $status['updatesUntil']],
-                    ]];
-                }
-                break;
-
-            case 'grace':
-                $elements[] = ['type' => 'Label', 'caption' => sprintf('%s — %d %s', $this->Translate('Grace Period'), $status['daysLeft'] ?? 0, $this->Translate('days remaining')), 'bold' => true, 'color' => 0xCC8800];
-                $elements[] = ['type' => 'Label', 'caption' => $this->Translate('License server unreachable. Features remain active temporarily.')];
-                break;
-
-            case 'expired':
-                $elements[] = ['type' => 'Label', 'caption' => $this->Translate('License expired — running in Community mode'), 'bold' => true, 'color' => 0xCC0000];
-                break;
-
-            default:
-                $elements[] = ['type' => 'Label', 'caption' => $this->Translate('Community Edition'), 'bold' => true];
-                $elements[] = ['type' => 'Label', 'caption' => $this->Translate('Unlock Formula mode, unlimited triggers and rules, and more.'), 'italic' => true];
-                break;
-        }
-
-        return $elements;
-    }
-
-    private function buildActions(array $status): array
-    {
-        $actions = [];
-
-        if ($status['state'] === 'active') {
-            $actions[] = ['type' => 'RowLayout', 'items' => [
-                ['type' => 'Button', 'caption' => $this->t('Check for Updates'), 'onClick' => 'IPS_RequestAction($id, "LicenseRefresh", "");'],
-                ['type' => 'Button', 'caption' => $this->t('Deactivate'), 'onClick' => 'IPS_RequestAction($id, "LicenseDeactivate", "");'],
-            ]];
-        } elseif ($status['state'] === 'grace') {
-            $actions[] = ['type' => 'Button', 'caption' => $this->t('Retry Now'), 'onClick' => 'IPS_RequestAction($id, "LicenseRefresh", "");'];
-        } else {
-            $actions[] = ['type' => 'RowLayout', 'items' => [
-                ['type' => 'ValidationTextBox', 'name' => 'LicenseKey', 'caption' => $this->t('License Key'), 'width' => '350px'],
-                ['type' => 'Button', 'caption' => $this->t('Activate'), 'onClick' => 'IPS_RequestAction($id, "LicenseActivate", $LicenseKey);'],
-            ]];
-        }
-
-        return $actions;
     }
 }

@@ -2,29 +2,11 @@
     "translations": {
         "de": {
             "Active": "Aktiv",
-            "active": "aktiv",
-            "Community Edition": "Community-Edition",
-            "Unlock Formula mode, unlimited triggers and rules, and more.": "Formelmodus, unbegrenzte Trigger und Regeln und mehr freischalten.",
-            "Active License:": "Aktive Lizenz:",
-            "Licensed to:": "Lizenziert für:",
-            "Features:": "Features:",
-            "Updates until:": "Updates bis:",
-            "Grace Period": "Übergangszeit",
-            "days remaining": "Tage verbleibend",
-            "License server unreachable. Features remain active temporarily.": "Lizenzserver nicht erreichbar. Funktionen bleiben vorübergehend aktiv.",
-            "License expired — running in Community mode": "Lizenz abgelaufen — Community-Modus aktiv",
-            "Check for Updates": "Nach Updates suchen",
-            "Deactivate": "Deaktivieren",
-            "Retry Now": "Jetzt erneut versuchen",
-            "License Key": "Lizenzschlüssel",
-            "Activate": "Aktivieren",
-            "Ready": "Bereit",
             "Inactive": "Inaktiv",
-            "License expired": "Lizenz abgelaufen",
-            "Activation failed": "Aktivierung fehlgeschlagen",
-            "Server unreachable": "Server nicht erreichbar",
-            "Simulation": "Simulation",
-            "disabled": "deaktiviert"
+            "Replaced by bitLICENSE": "Ersetzt durch bitLICENSE",
+            "Migrate now": "Jetzt migrieren",
+            "This instance is replaced by the bitLICENSE module. Its children move to that module automatically, then this instance is deleted.": "Diese Instanz wird durch das Modul bitLICENSE ersetzt. Ihre Kinder wechseln automatisch zu diesem Modul, danach wird diese Instanz gelöscht.",
+            "Licenses are activated on the bitLICENSE instance.": "Lizenzen werden an der bitLICENSE-Instanz aktiviert."
         }
     }
 }
