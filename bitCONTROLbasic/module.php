@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/../bitLICENSEclient/libs/LicenseGuids.php';
 require_once __DIR__ . '/../bitLICENSEclient/libs/ProLoader.php';
 require_once __DIR__ . '/libs/AliasValidator.php';
 require_once __DIR__ . '/libs/TimingEvaluator.php';
@@ -513,6 +514,17 @@ class bitCONTROL extends IPSModuleStrict
         return ProLoader::get('expert')->validate($script, $outputAliases);
     }
 
+    /**
+     * The console offers and connects the bitLICENSE IO module only (spec
+     * § 6.1): the data-flow GUIDs would also admit the migration shim, which
+     * no new instance may be connected to. `connect`, as a type-3 module
+     * answers by default (probe 2026-12-01, 9.1-813).
+     */
+    public function GetCompatibleParents(): string
+    {
+        return (string) json_encode(['type' => 'connect', 'moduleIDs' => [LicenseGuids::MODULE_IO]]);
+    }
+
     public function GetConfigurationForm(): string
     {
         $this->ensureProLoader();
@@ -992,7 +1004,7 @@ class bitCONTROL extends IPSModuleStrict
 
     private function ensureProLoader(): void
     {
-        ProLoader::boot(__DIR__ . '/../bitLICENSEsplitter/data', 'bitrule');
+        ProLoader::boot(__DIR__ . '/../bitLICENSEclient/data', 'bitrule');
     }
 
     private function stateAttributeForMode(int $mode): string
