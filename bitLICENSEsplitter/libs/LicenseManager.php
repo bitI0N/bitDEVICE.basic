@@ -372,7 +372,19 @@ class LicenseManager
      */
     private function verifyToken(string $token): ?array
     {
-        return TokenVerifier::verify($token, $this->licensee);
+        $payload = TokenVerifier::verify($token);
+        if ($payload === null) {
+            return null;
+        }
+
+        // Runtime binding: with a licensee set, a token issued for another
+        // subject is rejected, which refuses a license.json copied from
+        // another Symcon installation.
+        if ($this->licensee !== null && ($payload['sub'] ?? null) !== $this->licensee) {
+            return null;
+        }
+
+        return $payload;
     }
 
     /**

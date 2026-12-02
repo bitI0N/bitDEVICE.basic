@@ -103,7 +103,15 @@ final class EntitlementGate
             return null;
         }
 
-        return TokenVerifier::verify($state['token'], $licensee);
+        $payload = TokenVerifier::verify($state['token']);
+        if ($payload === null || ($payload['sub'] ?? null) !== $licensee) {
+            // Runtime binding (v1 claims): a token is only valid on the
+            // installation it was issued for, so a copied data/ folder unlocks
+            // nothing elsewhere. The v2 gate binds through `subject_hint`.
+            return null;
+        }
+
+        return $payload;
     }
 
     /** @param array<string, mixed> $payload */

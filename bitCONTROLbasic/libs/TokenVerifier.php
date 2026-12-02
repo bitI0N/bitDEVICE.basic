@@ -14,18 +14,35 @@ declare(strict_types=1);
  * resolution stays strict. There is deliberately no "newest key" fallback: a
  * token is verified against the key its kid names, or it is rejected.
  *
+ * The map is keyed by the RFC 7638 thumbprint of the key, truncated to 32 hex
+ * characters, because that is the `kid` bitPOLARIS writes into every token
+ * header (its Rs256::thumbprint()). A kid computed from the key cannot drift
+ * from the key it names; TokenVerifierTest recomputes the thumbprint of every
+ * pinned PEM and fails when it differs from its map key.
+ *
+ * Binding a token to this installation is not this class's job: it verifies
+ * the signature and returns the claims, and the EntitlementGate compares the
+ * claims (`subject_hint`, `product`, `installation_id`) with what it knows.
+ *
  * Scope of the protection, stated plainly: this class ships as plain source in
- * the public Community artifact — bitCONTROLbasic is source-visible by design
- * and yakpro-po only processes the paid tiers. Pinning therefore raises the
- * cost from "drop a .pub file next to it" to "edit and re-deploy the shipped
- * PHP". It does not claim to stop someone willing to do the latter; see the
- * Accepted Ceiling in the license-security-remediation spec.
+ * the public Community artifact — the Community package is source-visible by
+ * design and yakpro-po only processes the paid tiers. Pinning therefore raises
+ * the cost from "drop a .pub file next to it" to "edit and re-deploy the
+ * shipped PHP". It does not claim to stop someone willing to do the latter; see
+ * the Accepted Ceiling in the license-security-remediation spec.
  */
 final class TokenVerifier
 {
-    /** @var array<string, string> kid => PEM public key */
+    /**
+     * The thumbprint of the production key, formerly pinned under the name
+     * `2025-01`; the same key material. No token under the old name exists in
+     * the field, so the name goes without a transition.
+     */
+    public const PRODUCTION_KID = 'ce0f70f8a01e694b5f7eefa2aec19155';
+
+    /** @var array<string, string> kid (RFC 7638 thumbprint, 32 hex characters) => PEM public key */
     public const PINNED_KEYS = [
-        '2025-01' => "-----BEGIN PUBLIC KEY-----\n"
+        self::PRODUCTION_KID => "-----BEGIN PUBLIC KEY-----\n"
             . "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtV+jfaEo0WHaNdsQ81eE\n"
             . "5JICzaj6zx/jD4lRsAINk7gFZMiVfUxq6sCMgyjd+7WQn6W58jUQQwpRq7+da29s\n"
             . "+8P7/YQ3h8TeiXW5NpLApWksX0l5aXVZwRktMMqY5dujEzPFOGcWRAH96udl2zWD\n"
@@ -74,14 +91,16 @@ final class TokenVerifier
     }
 
     /**
-     * Verify an RS256 JWT and return its payload, or null on any failure.
+     * Verify an RS256 JWT and return its claims, or null on any failure.
      *
-     * @param string|null $expectedSub When set, a token whose `sub` differs is
-     *                                 rejected — this binds a license to the
-     *                                 Symcon instance it was issued for.
+     * Every failure is null rather than an exception: the input is
+     * attacker-controlled by definition, and an error type that varies with
+     * the way the token is malformed is an oracle. The claims are returned
+     * unread; LicenseClaims turns them into typed values.
+     *
      * @return array<string, mixed>|null
      */
-    public static function verify(string $token, ?string $expectedSub = null): ?array
+    public static function verify(string $token): ?array
     {
         $parts = explode('.', $token);
         if (count($parts) !== 3) {
@@ -127,13 +146,7 @@ final class TokenVerifier
         }
 
         $payload = json_decode($payloadJson, true);
-        if (!is_array($payload)) {
-            return null;
-        }
-
-        // Runtime binding: a token is only valid on the instance it was issued
-        // for. Rejects copying data/license.json to another Symcon installation.
-        if ($expectedSub !== null && ($payload['sub'] ?? null) !== $expectedSub) {
+        if (!is_array($payload) || array_is_list($payload)) {
             return null;
         }
 

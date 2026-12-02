@@ -100,6 +100,7 @@
 *.pfx
 # Deliberately public test material, never a production key
 !**/keys/testing.pem
+!/tests/Fixtures/bitpolaris/public-testing.pem
 ### BUILD
 /[Ll]og/
 /[Ll]ogs/
