@@ -25,7 +25,7 @@ class bitCONTROL extends IPSModuleStrict
     private const EXPERT_RETRY_MS = 1000;
     private const EXPERT_RETRY_SPREAD_MS = 500;
 
-    /** Age up to which a deferred run is taken up again after a restart or a new configuration. */
+    /** Age up to which a deferred run is still meant (owner decision 2026-12-02); a new trigger starts its own time. */
     private const EXPERT_PENDING_VALID_SECONDS = 600;
 
     /** Refusals in a row, each with a free thread seen before, after which the cause is not a full pool. */
@@ -293,6 +293,9 @@ class bitCONTROL extends IPSModuleStrict
                 $this->SetTimerInterval('ExpertRetry', 0);
                 // A trigger may have deferred a run since the read above.
                 $this->resumeExpert();
+                return false;
+            }
+            if ($this->dropOutdatedExpertRun($since)) {
                 return false;
             }
             return $this->runEvaluationLocked(false, $since);
@@ -840,19 +843,25 @@ class bitCONTROL extends IPSModuleStrict
         return 'Deferred: ' . $reason;
     }
 
-    /** Takes a pending run up again after a restart or a new configuration, unless it is too old to still be meant. */
+    /** Takes a pending run up again after a restart or a new configuration. */
     private function resumeExpert(): void
     {
         $since = $this->ReadAttributeInteger('ExpertPendingSince');
-        if ($since === 0) {
-            return;
+        if ($since > 0 && !$this->dropOutdatedExpertRun($since)) {
+            $this->armExpertRetry();
         }
-        if (time() - $since > self::EXPERT_PENDING_VALID_SECONDS) {
-            $this->SendDebug('ExpertEvaluation', 'deferred run dropped: due since ' . date('Y-m-d H:i:s', $since), 0);
-            $this->settleExpert();
-            return;
+    }
+
+    /** A command whose reason has passed is not made up for, neither after a restart nor after a long overload. */
+    private function dropOutdatedExpertRun(int $since): bool
+    {
+        if (time() - $since <= self::EXPERT_PENDING_VALID_SECONDS) {
+            return false;
         }
-        $this->armExpertRetry();
+        $this->SendDebug('ExpertEvaluation', 'deferred run dropped: due since ' . date('Y-m-d H:i:s', $since), 0);
+        $this->settleExpert();
+
+        return true;
     }
 
     private function armExpertRetry(): void
