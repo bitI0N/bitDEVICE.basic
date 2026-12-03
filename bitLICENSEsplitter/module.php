@@ -52,7 +52,7 @@ class bitCONTROLLicense extends IPSModuleStrict
         // Symcon applies every instance at start in KR_INIT, before the data
         // flow is up; the kernel-started message hands over then.
         if (IPS_GetKernelRunlevel() === KR_READY) {
-            $this->Migrate();
+            $this->Handover();
         }
     }
 
@@ -60,16 +60,17 @@ class bitCONTROLLicense extends IPSModuleStrict
     {
         if ($Message === IPS_KERNELSTARTED && IPS_InstanceExists($this->InstanceID)) {
             // Not inside the sink: creating and applying an instance is work for a thread of this instance.
-            $this->RegisterOnceTimer(self::TIMER_HANDOVER, 'BIT_Migrate($_IPS[\'TARGET\']);');
+            $this->RegisterOnceTimer(self::TIMER_HANDOVER, 'BIT_Handover($_IPS[\'TARGET\']);');
         }
     }
 
     /**
      * Step 2 of § 7.2: find or create the bitLICENSE instance and apply it,
      * which makes it migrate this splitter's children and delete this
-     * instance. True when a bitLICENSE instance exists and was applied.
+     * instance. True when a bitLICENSE instance exists and was applied. Not named
+     * `Migrate`, a hook of IPSModuleStrict (see the bitLICENSE module).
      */
-    public function Migrate(): bool
+    public function Handover(): bool
     {
         $plan = ShimHandover::plan(
             array_values(array_map('intval', IPS_GetInstanceListByModuleID(LicenseGuids::MODULE_IO))),
@@ -122,7 +123,7 @@ class bitCONTROLLicense extends IPSModuleStrict
                 ['type' => 'Label', 'caption' => $this->Translate('Licenses are activated on the bitLICENSE instance.'), 'italic' => true],
             ],
             'actions' => [
-                ['type' => 'Button', 'caption' => $this->Translate('Migrate now'), 'onClick' => 'BIT_Migrate($id);'],
+                ['type' => 'Button', 'caption' => $this->Translate('Migrate now'), 'onClick' => 'BIT_Handover($id);'],
             ],
             'status' => json_decode((string) file_get_contents(__DIR__ . '/form.json'), true)['status'],
         ]);
