@@ -10,7 +10,9 @@
 
 | Module | Type | Description |
 |--------|------|-------------|
+| [**bitLICENSE**](#licensing) | I/O (1) | The license client of the library on the bition license service; the parent of every bitCONTROL instance and bitMODE hub |
 | [**bitCONTROL**](#bitcontrol) | Device (3) | Dynamic output variable controller — Rule, Formula, Expert modes |
+| **bitCONTROL License** | Splitter (2) | The former license splitter, kept as a migration shim: its instances hand their children to bitLICENSE and are deleted |
 
 ---
 
@@ -192,11 +194,30 @@ graph TD
 
 ---
 
+## Licensing
+
+The paid editions of bitCONTROL (Plus, Pro) are unlocked by a license from the bition license service (bitPOLARIS, API `/api/v2`). The **bitLICENSE** I/O instance is the license client: one per Symcon installation, the parent of every bitCONTROL instance and bitMODE hub. In its form you enter the account e-mail address and the license key per product, check the license and deactivate it; the instance shows the edition, the account, the license term, the seats in use and the next check. Details, data layout and the development notes: [bitLICENSE README](bitLICENSEclient/README.md).
+
+**What leaves the installation.** Per product and only for activation, the periodic check and deactivation: the product code, the license key (activation only), the account e-mail address, a random installation id (`sym-` and 32 hexadecimal characters, generated once, not derived from hardware or from a person), the platform `symcon`, the Symcon licensee (`IPS_GetLicensee()`) as the hint the token is bound to, the version of this library, and the offering and version of the installed package. Variable values, device states and the configuration of the modules stay local.
+
+**Checks and offline use.** The client refreshes its token about every seven days. A token is valid for at most five years after it was issued, followed by the grace period the license names (14 days); a license that cannot be confirmed stays valid through that period, beyond it the installation runs in Community mode and says so, until the license is activated again.
+
+**Coming from an earlier release.** bitLICENSE replaces the splitter instance "bitCONTROL License". At the first start after the update every splitter instance hands its children (bitCONTROL instances, bitMODE hubs) to the one bitLICENSE instance, which is created if none exists, and is then deleted; the children keep their ids and configuration, and nothing is applied or re-evaluated on them. Two things change for existing installations:
+
+- Scripts that call `BIT_Revalidate` with the id of the splitter instance stop working, because that instance no longer exists; call `BIT_Revalidate` with the id of the bitLICENSE instance instead.
+- Licenses activated against the former license service (`/api/v1`) do not carry over: their tokens cannot be refreshed by the new service, so each product starts in Community mode and is activated again with its license key. This concerns development installations only; no customer license was issued on the former service.
+
+Until the license service delivers packages, an activated product reads "License active — paid features not delivered yet": the license is stored, and paid features unlock automatically once a package arrives.
+
+---
+
 ## Repository Structure
 
 ```
 bitDEVICE/
 ├── library.json          — Library metadata (ID, author, version)
+├── bitLICENSEclient/     — bitLICENSE I/O module: the license client (module.php, form.json, locale.json, libs/, data/)
+├── bitLICENSEsplitter/   — "bitCONTROL License" migration shim
 ├── bitCONTROL/
 │   ├── module.json       — Module metadata (Prefix: BIT, Type: 3)
 │   ├── module.php        — Main module class (IPSModuleStrict)
@@ -216,11 +237,12 @@ bitDEVICE/
 
 ## Installation
 
-1. Clone or copy the `bitCONTROL` directory into your IP-Symcon modules folder
+1. Clone or copy the library into your IP-Symcon modules folder (the Module Store installs the Community edition the same way)
 2. Reload the module list in IP-Symcon (Module Control → Reload)
-3. Create a new instance of type **bitCONTROL**
-4. Configure triggers, select a steering mode, define rules / formulas / script
-5. Activate the instance
+3. Create a **bitLICENSE** instance (one per installation); enter the account e-mail address and the license key of a paid edition there, or leave it in Community mode
+4. Create a new instance of type **bitCONTROL**; the console connects it to the bitLICENSE instance as its parent
+5. Configure triggers, select a steering mode, define rules / formulas / script
+6. Activate the instance
 
 > **Note:** New instances are **inactive by default**. Activate explicitly once configuration is complete.
 
@@ -230,6 +252,7 @@ bitDEVICE/
 
 | Document | Content |
 |----------|---------|
+| [bitLICENSE](bitLICENSEclient/README.md) | The license client: products, activation flow, what the module keeps and sends, status codes |
 | [bitCONTROL Overview](.wiki/bitcontrol/README.md) | Architecture, modes, timing, validation |
 | [Trigger Configuration](.wiki/bitcontrol/trigger/AGENTS.md) | Event & cyclic triggers, alias system, validation |
 | [Rule Mode](.wiki/bitcontrol/rules/AGENTS.md) | Rules, conditions, heatup/cooldown/interval, state |
