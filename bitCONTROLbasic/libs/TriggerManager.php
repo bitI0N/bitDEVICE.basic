@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace Bition\Software\BitControl;
 
+use Bition\Software\BitLicense\ProLoader;
 use DateTimeZone;
-use ProLoader;
 
 class TriggerManager
 {

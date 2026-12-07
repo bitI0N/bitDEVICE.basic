@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Bition\Software\BitControl;
 
-use ProLoader;
+use Bition\Software\BitLicense\ProLoader;
 
 class RuleEvaluator
 {
