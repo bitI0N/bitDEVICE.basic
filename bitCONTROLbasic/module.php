@@ -2,6 +2,16 @@
 
 declare(strict_types=1);
 
+use Bition\Software\BitControl\AliasValidator;
+use Bition\Software\BitControl\FormBuilder;
+use Bition\Software\BitControl\RuleEvaluator;
+use Bition\Software\BitControl\ScriptCapacity;
+use Bition\Software\BitControl\TimingEvaluator;
+use Bition\Software\BitControl\TimingSchedule;
+use Bition\Software\BitControl\TriggerManager;
+use Bition\Software\BitLicense\LicenseGuids;
+use Bition\Software\BitLicense\ProLoader;
+
 require_once __DIR__ . '/../bitLICENSEclient/libs/LicenseGuids.php';
 require_once __DIR__ . '/../bitLICENSEclient/libs/ProLoader.php';
 require_once __DIR__ . '/libs/AliasValidator.php';

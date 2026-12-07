@@ -2,6 +2,10 @@
 
 declare(strict_types=1);
 
+namespace Bition\Software\BitControl;
+
+use Bition\Software\BitLicense\ProLoader;
+
 class RuleEvaluator
 {
     private int $instanceID;

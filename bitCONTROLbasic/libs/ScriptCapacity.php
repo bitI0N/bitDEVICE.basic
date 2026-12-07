@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+namespace Bition\Software\BitControl;
+
 /** Reads how much of Symcon's script thread pool is free. */
 final class ScriptCapacity
 {

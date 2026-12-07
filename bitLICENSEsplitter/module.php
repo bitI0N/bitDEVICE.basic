@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use Bition\Software\BitLicense\LicenseGuids;
+use Bition\Software\BitLicense\ShimHandover;
+
 require_once __DIR__ . '/../bitLICENSEclient/libs/LicenseGuids.php';
 require_once __DIR__ . '/libs/ShimHandover.php';
 

@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+namespace Bition\Software\BitLicense;
+
 /**
  * Step 2 of the splitter migration (spec § 7.2), decided without Symcon: a
  * splitter instance finds the one bitLICENSE instance or asks for one to be

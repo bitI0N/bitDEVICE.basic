@@ -2,6 +2,11 @@
 
 declare(strict_types=1);
 
+namespace Bition\Software\BitControl;
+
+use Bition\Software\BitLicense\ProLoader;
+use DateTimeZone;
+
 class TriggerManager
 {
     private const EVENT_PREFIX = 'BIT_';
