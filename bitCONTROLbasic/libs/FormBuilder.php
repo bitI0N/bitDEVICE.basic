@@ -2,6 +2,10 @@
 
 declare(strict_types=1);
 
+namespace Bition\Software\BitControl;
+
+use ProLoader;
+
 class FormBuilder
 {
     private static $translate = null;

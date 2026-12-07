@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+namespace Bition\Software\BitControl;
+
 class AliasValidator
 {
     private const PATTERN = '/^\$[a-zA-Z_][a-zA-Z0-9_]*$/';

@@ -2,6 +2,10 @@
 
 declare(strict_types=1);
 
+namespace Bition\Software\BitControl;
+
+use ProLoader;
+
 class TimingEvaluator
 {
     /** @var callable(string): int */
